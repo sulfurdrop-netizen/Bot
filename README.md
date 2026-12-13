@@ -1,9 +1,6 @@
 # Telegram bot
 
-Бот отвечает на команды:
-
-- `/start` → `Привет!`
-- `/добыть` → `Пока не доступно`
+Небольшой бот отвечает на команды `/start` и `/добыть`. Он умеет работать локально через polling или на Cloudflare Workers через webhook.
 
 ## Локальный запуск в Windows
 
@@ -11,18 +8,17 @@
 2. Скопируйте `.env.example` в `.env` и задайте `TELEGRAM_BOT_TOKEN`.
 3. Запустите `py bot.py`.
 
-Локальный режим использует long polling. Оставьте PowerShell открытым, пока бот работает; остановка — `Ctrl+C`.
+Локальный режим использует long polling и работает, пока процесс запущен. Для остановки нажмите `Ctrl+C`.
 
-## Развёртывание на Vercel
+## Хостинг на Cloudflare Workers
 
-Для Vercel используется webhook: функция вызывается только при входящем сообщении. Постоянного процесса, polling-цикла, cron-задач, сторонних библиотек и базы данных нет. На обычный текст функция отвечает без обращения к Telegram API.
+Worker запускается только при входящем обновлении. Он не использует polling, cron, фоновые процессы, базу данных или сторонние runtime-библиотеки. Для известных команд ответ `sendMessage` передаётся прямо в ответе webhook: Worker не делает отдельный HTTP-запрос к Telegram Bot API. Обычный текст и неизвестные команды подтверждаются пустым ответом.
 
-1. Импортируйте репозиторий `sulfurdrop-netizen/Bot` в Vercel.
-2. Добавьте переменные окружения для Production: `TELEGRAM_BOT_TOKEN` и `TELEGRAM_WEBHOOK_SECRET`.
-3. Разверните проект. Webhook endpoint будет `https://<имя-проекта>.vercel.app/api/webhook`.
-4. В локальном `.env` задайте `TELEGRAM_WEBHOOK_URL` на этот endpoint и то же значение `TELEGRAM_WEBHOOK_SECRET`, что в Vercel.
-5. Остановите локальный `bot.py` и выполните `py set_webhook.py`, чтобы зарегистрировать endpoint в Telegram.
+1. В Cloudflare откройте **Workers & Pages → Create application → GitHub** и подключите репозиторий `sulfurdrop-netizen/Bot`, ветку `main`. Конфигурация находится в `wrangler.jsonc`; Git-интеграция развертывает новые коммиты автоматически.
+2. После первого развертывания добавьте в Worker секрет `TELEGRAM_WEBHOOK_SECRET` в **Settings → Variables and Secrets**.
+3. В локальном `.env` заполните `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_URL` (URL Worker с путём `/webhook`) и такое же значение `TELEGRAM_WEBHOOK_SECRET`.
+4. Остановите локальный `bot.py` и запустите `py set_webhook.py` один раз.
 
-Секрет вебхука должен содержать 1–256 символов из латиницы, цифр, `_` и `-`. `.env` исключён из Git. Режимы webhook и long polling взаимоисключающие: пока webhook зарегистрирован, `getUpdates` использовать нельзя.
+Скрипт регистрирует только обновления `message` и ставит `max_connections=1`, чтобы обрабатывать их последовательно. Токен бота нужен только локальному скрипту регистрации и не хранится в Worker. Секрет webhook должен состоять из 1–256 символов: латинских букв, цифр, `_` или `-`. Файлы `.env` и `.dev.vars` исключены из Git.
 
-Если меняете команды или логику ответа, изменения в `bot_core.py` используются обоими режимами.
+Webhook и long polling использовать одновременно нельзя. Если webhook зарегистрирован, Telegram не отдаёт обновления через `getUpdates`.
