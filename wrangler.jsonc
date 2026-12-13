@@ -4,5 +4,13 @@
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-12-13",
   "workers_dev": true,
-  "preview_urls": false
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "telegram-bot-db",
+      "database_id": "5ff3ae00-60a9-4327-8b30-7e334eb1547b",
+      "migrations_dir": "cloudflare/migrations"
+    }
+  ]
 }

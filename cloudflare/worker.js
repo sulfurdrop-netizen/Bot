@@ -1,3 +1,5 @@
+import { ensureUser } from "./user-store.js";
+
 const MAX_BODY_BYTES = 64 * 1024;
 const replies = {
   "/start": "Привет!",
@@ -49,10 +51,14 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
+function getCommand(message) {
+  if (!message || typeof message.text !== "string") return null;
+  return message.text.trim().split(/\s+/, 1)[0].split("@", 1)[0].toLowerCase();
+}
+
 function getDirectReply(message) {
-  if (!message || typeof message.text !== "string" || !message.chat?.id) return null;
-  const command = message.text.trim().split(/\s+/, 1)[0].split("@", 1)[0].toLowerCase();
-  const text = replies[command];
+  if (!message?.chat?.id) return null;
+  const text = replies[getCommand(message)];
   if (!text) return null;
   return { method: "sendMessage", chat_id: message.chat.id, text };
 }
@@ -83,7 +89,20 @@ export default {
       return new Response(null, { status: 400 });
     }
 
-    const reply = getDirectReply(update.message);
+    const message = update.message;
+    if (
+      getCommand(message) === "/start" &&
+      message?.chat?.type === "private" &&
+      Number.isSafeInteger(message?.from?.id)
+    ) {
+      try {
+        await ensureUser(env.DB, message.from.id);
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
+
+    const reply = getDirectReply(message);
     return reply ? jsonResponse(reply) : new Response(null, { status: 200 });
   },
 };
