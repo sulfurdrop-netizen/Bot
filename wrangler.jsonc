@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "sulfurdrop-telegram-bot",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-13",
+  "workers_dev": true
+}
