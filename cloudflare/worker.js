@@ -84,6 +84,20 @@ function getProfileText(balance) {
 🪙 Баланс: ${balance} ${unit}`;
 }
 
+function answerCallbackQuery(context, token, callbackQueryId) {
+  if (!token || typeof context?.waitUntil !== "function") return;
+
+  const response = fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ callback_query_id: callbackQueryId }),
+  })
+    .then((result) => result.arrayBuffer())
+    .catch(() => undefined);
+
+  context.waitUntil(response);
+}
+
 function isPrivateClick(callback) {
   const message = callback?.message;
   return (
@@ -100,7 +114,7 @@ function isPrivateClick(callback) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       return jsonResponse({ ok: true });
@@ -152,6 +166,7 @@ export default {
           callback.from.id,
           callback.id,
         );
+        answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
         return jsonResponse({
           method: "editMessageText",
           chat_id: callback.message.chat.id,
