@@ -1,10 +1,17 @@
 const MAX_USER_STATE_LENGTH = 16 * 1024;
+const TELEGRAM_USERNAME_PATTERN = /^[A-Za-z0-9_]{5,32}$/;
 
 function getUserId(value) {
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new TypeError("Telegram user id must be a positive safe integer.");
   }
   return String(value);
+}
+
+function normalizeUsername(value) {
+  return typeof value === "string" && TELEGRAM_USERNAME_PATTERN.test(value)
+    ? value
+    : null;
 }
 
 function requireDatabase(database) {
@@ -29,48 +36,93 @@ export async function ensureUser(database, telegramUserId) {
     .run();
 }
 
-export async function getOrCreateUserBalance(database, telegramUserId) {
+export async function getOrCreateUserBalance(database, telegramUserId, telegramUsername = null) {
   const db = requireDatabase(database);
   const userId = getUserId(telegramUserId);
-  const results = await db.batch([
+  const username = normalizeUsername(telegramUsername);
+  const statements = [
     db
       .prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT (telegram_user_id) DO NOTHING")
       .bind(userId),
+  ];
+
+  if (username) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE bot_users
+           SET state_json = json_set(state_json, '$.username', ?)
+           WHERE telegram_user_id = ?
+             AND COALESCE(json_extract(state_json, '$.username'), '') <> ?`,
+        )
+        .bind(username, userId, username),
+    );
+  }
+
+  statements.push(
     db
       .prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
       .bind(userId),
-  ]);
-  const row = results[1]?.results?.[0];
+  );
+
+  const results = await db.batch(statements);
+  const row = results[results.length - 1]?.results?.[0];
   if (!row) throw new Error("Could not load the user's profile.");
   return readBalance(row.state_json);
 }
 
-export async function incrementUserBalance(database, telegramUserId, callbackQueryId) {
+export async function incrementUserBalance(
+  database,
+  telegramUserId,
+  callbackQueryId,
+  telegramUsername = null,
+) {
   const db = requireDatabase(database);
   const userId = getUserId(telegramUserId);
+  const username = normalizeUsername(telegramUsername);
   if (typeof callbackQueryId !== "string" || callbackQueryId.length === 0 || callbackQueryId.length > 256) {
     throw new TypeError("Telegram callback query id is invalid.");
   }
+
+  const updateStatement = username
+    ? db
+        .prepare(
+          `UPDATE bot_users
+           SET state_json = json_set(
+                 state_json,
+                 '$.balance',
+                 CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) + 1,
+                 '$.last_click_id',
+                 ?,
+                 '$.username',
+                 ?
+               ),
+               updated_at = unixepoch()
+           WHERE telegram_user_id = ?
+             AND COALESCE(json_extract(state_json, '$.last_click_id'), '') <> ?`,
+        )
+        .bind(callbackQueryId, username, userId, callbackQueryId)
+    : db
+        .prepare(
+          `UPDATE bot_users
+           SET state_json = json_set(
+                 state_json,
+                 '$.balance',
+                 CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) + 1,
+                 '$.last_click_id',
+                 ?
+               ),
+               updated_at = unixepoch()
+           WHERE telegram_user_id = ?
+             AND COALESCE(json_extract(state_json, '$.last_click_id'), '') <> ?`,
+        )
+        .bind(callbackQueryId, userId, callbackQueryId);
 
   const results = await db.batch([
     db
       .prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT (telegram_user_id) DO NOTHING")
       .bind(userId),
-    db
-      .prepare(
-        `UPDATE bot_users
-         SET state_json = json_set(
-               state_json,
-               '$.balance',
-               CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) + 1,
-               '$.last_click_id',
-               ?
-             ),
-             updated_at = unixepoch()
-         WHERE telegram_user_id = ?
-           AND COALESCE(json_extract(state_json, '$.last_click_id'), '') <> ?`,
-      )
-      .bind(callbackQueryId, userId, callbackQueryId),
+    updateStatement,
     db
       .prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
       .bind(userId),
@@ -78,6 +130,28 @@ export async function incrementUserBalance(database, telegramUserId, callbackQue
   const row = results[2]?.results?.[0];
   if (!row) throw new Error("Could not load the user's profile.");
   return readBalance(row.state_json);
+}
+
+export async function getTopUsers(database) {
+  const db = requireDatabase(database);
+  const result = await db
+    .prepare(
+      `SELECT
+         telegram_user_id,
+         CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) AS balance,
+         json_extract(state_json, '$.username') AS username
+       FROM bot_users
+       WHERE CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) > 0
+       ORDER BY balance DESC, telegram_user_id ASC
+       LIMIT 10`,
+    )
+    .all();
+
+  return (result?.results || []).map((row) => ({
+    telegramUserId: String(row.telegram_user_id),
+    balance: Number(row.balance),
+    username: normalizeUsername(row.username),
+  }));
 }
 
 export async function getUserState(database, telegramUserId) {
