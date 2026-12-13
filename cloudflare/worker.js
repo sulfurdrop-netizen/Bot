@@ -102,7 +102,7 @@ function getLeadersText(users) {
   const rows = users.map((user, index) => {
     const name = user.username
       ? `@${user.username}`
-      : `Игрок #${user.telegramUserId.slice(-4)}`;
+      : user.firstName || "Ник не указан";
     return `${index + 1}. ${name} — ${user.balance} ${getCoinUnit(user.balance)}`;
   });
 
@@ -177,6 +177,7 @@ export default {
           env.DB,
           message.from.id,
           message.from.username,
+          message.from.first_name,
         );
         return jsonResponse({
           method: "sendMessage",
@@ -201,6 +202,7 @@ export default {
             callback.from.id,
             callback.id,
             callback.from.username,
+            callback.from.first_name,
           );
           text = getProfileText(balance);
           replyMarkup = profileKeyboard;
@@ -209,6 +211,7 @@ export default {
             env.DB,
             callback.from.id,
             callback.from.username,
+            callback.from.first_name,
           );
           const users = await getTopUsers(env.DB);
           text = getLeadersText(users);
@@ -218,6 +221,7 @@ export default {
             env.DB,
             callback.from.id,
             callback.from.username,
+            callback.from.first_name,
           );
           text = getProfileText(balance);
           replyMarkup = profileKeyboard;
