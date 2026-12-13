@@ -1,15 +1,14 @@
-"""A minimal Telegram bot using only Python's standard library."""
+"""Run the Telegram bot locally with long polling."""
 
 from __future__ import annotations
 
-import json
 import os
 import time
 import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
+
+from bot_core import api_call, handle_message
 
 
 def load_dotenv() -> None:
@@ -27,57 +26,18 @@ def load_dotenv() -> None:
         os.environ.setdefault(key.strip(), value)
 
 
-load_dotenv()
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-if not TOKEN:
-    raise SystemExit("Не задан TELEGRAM_BOT_TOKEN. Укажите его в файле .env.")
-
-API_BASE = f"https://api.telegram.org/bot{TOKEN}/"
-
-
-def api_call(method: str, payload: dict[str, Any]) -> Any:
-    request = urllib.request.Request(
-        API_BASE + method,
-        data=urllib.parse.urlencode(payload).encode("utf-8"),
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=40) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        details = error.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Telegram API вернул HTTP {error.code}: {details}") from None
-
-    if not result.get("ok"):
-        raise RuntimeError(result.get("description", "Неизвестная ошибка Telegram API"))
-    return result["result"]
-
-
-def handle_message(message: dict[str, Any]) -> None:
-    text = message.get("text", "").strip()
-    if not text.startswith("/"):
-        return
-
-    # Strip an optional @botname suffix so commands work in group chats too.
-    command = text.split(maxsplit=1)[0].split("@", 1)[0].casefold()
-    replies = {
-        "/start": "Привет!",
-        "/добыть": "Пока не доступно",
-    }
-    reply = replies.get(command)
-    if reply:
-        api_call("sendMessage", {"chat_id": message["chat"]["id"], "text": reply})
-
-
 def main() -> None:
+    load_dotenv()
+    if not os.environ.get("TELEGRAM_BOT_TOKEN", "").strip():
+        raise SystemExit("Не задан TELEGRAM_BOT_TOKEN. Укажите его в файле .env.")
+
     print("Бот запущен. Для остановки нажмите Ctrl+C.")
     next_update_id: int | None = None
 
     while True:
         payload: dict[str, Any] = {
             "timeout": 30,
-            "allowed_updates": json.dumps(["message"]),
+            "allowed_updates": '["message"]',
         }
         if next_update_id is not None:
             payload["offset"] = next_update_id
@@ -92,11 +52,10 @@ def main() -> None:
         except KeyboardInterrupt:
             print("\nБот остановлен.")
             break
-        except (urllib.error.URLError, TimeoutError, RuntimeError, json.JSONDecodeError) as error:
+        except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as error:
             print(f"Ошибка соединения с Telegram: {error}. Повтор через 3 секунды.")
             time.sleep(3)
 
 
 if __name__ == "__main__":
     main()
-
