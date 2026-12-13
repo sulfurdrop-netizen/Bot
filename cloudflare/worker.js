@@ -1,13 +1,25 @@
-import { getOrCreateUserBalance, incrementUserBalance } from "./user-store.js";
+import {
+  getOrCreateUserBalance,
+  getTopUsers,
+  incrementUserBalance,
+} from "./user-store.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 const CLICK_CALLBACK_DATA = "click";
+const LEADERS_CALLBACK_DATA = "leaders";
+const PROFILE_CALLBACK_DATA = "profile";
 const replies = {
   "/start": "Привет!",
   "/добыть": "Пока не доступно",
 };
 const profileKeyboard = {
-  inline_keyboard: [[{ text: "Клик", callback_data: CLICK_CALLBACK_DATA }]],
+  inline_keyboard: [
+    [{ text: "Клик", callback_data: CLICK_CALLBACK_DATA }],
+    [{ text: "Лидеры", callback_data: LEADERS_CALLBACK_DATA }],
+  ],
+};
+const leaderboardKeyboard = {
+  inline_keyboard: [[{ text: "Профиль", callback_data: PROFILE_CALLBACK_DATA }]],
 };
 
 function secretsMatch(received, expected) {
@@ -67,21 +79,36 @@ function getDirectReply(message) {
   return { method: "sendMessage", chat_id: message.chat.id, text };
 }
 
-function getProfileText(balance) {
+function getCoinUnit(balance) {
   const lastTwo = balance % 100;
   const lastDigit = balance % 10;
-  const unit =
-    lastTwo >= 11 && lastTwo <= 14
-      ? "монет"
-      : lastDigit === 1
-        ? "монета"
-        : lastDigit >= 2 && lastDigit <= 4
-          ? "монеты"
-          : "монет";
+  if (lastTwo >= 11 && lastTwo <= 14) return "монет";
+  if (lastDigit === 1) return "монета";
+  if (lastDigit >= 2 && lastDigit <= 4) return "монеты";
+  return "монет";
+}
 
+function getProfileText(balance) {
   return `👤 Профиль
 
-🪙 Баланс: ${balance} ${unit}`;
+🪙 Баланс: ${balance} ${getCoinUnit(balance)}`;
+}
+
+function getLeadersText(users) {
+  if (users.length === 0) {
+    return "🏆 Топ игроков\n\nПока никто не заработал монеты.";
+  }
+
+  const rows = users.map((user, index) => {
+    const name = user.username
+      ? `@${user.username}`
+      : `Игрок #${user.telegramUserId.slice(-4)}`;
+    return `${index + 1}. ${name} — ${user.balance} ${getCoinUnit(user.balance)}`;
+  });
+
+  return `🏆 Топ 10 игроков по балансу
+
+${rows.join("\n")}`;
 }
 
 function answerCallbackQuery(context, token, callbackQueryId) {
@@ -98,10 +125,10 @@ function answerCallbackQuery(context, token, callbackQueryId) {
   context.waitUntil(response);
 }
 
-function isPrivateClick(callback) {
+function isPrivateAction(callback) {
   const message = callback?.message;
   return (
-    callback?.data === CLICK_CALLBACK_DATA &&
+    [CLICK_CALLBACK_DATA, LEADERS_CALLBACK_DATA, PROFILE_CALLBACK_DATA].includes(callback?.data) &&
     typeof callback.id === "string" &&
     callback.id.length > 0 &&
     Number.isSafeInteger(callback.from?.id) &&
@@ -146,7 +173,11 @@ export default {
       Number.isSafeInteger(message?.from?.id)
     ) {
       try {
-        const balance = await getOrCreateUserBalance(env.DB, message.from.id);
+        const balance = await getOrCreateUserBalance(
+          env.DB,
+          message.from.id,
+          message.from.username,
+        );
         return jsonResponse({
           method: "sendMessage",
           chat_id: message.chat.id,
@@ -159,20 +190,46 @@ export default {
     }
 
     const callback = update.callback_query;
-    if (isPrivateClick(callback)) {
+    if (isPrivateAction(callback)) {
       try {
-        const balance = await incrementUserBalance(
-          env.DB,
-          callback.from.id,
-          callback.id,
-        );
+        let text;
+        let replyMarkup;
+
+        if (callback.data === CLICK_CALLBACK_DATA) {
+          const balance = await incrementUserBalance(
+            env.DB,
+            callback.from.id,
+            callback.id,
+            callback.from.username,
+          );
+          text = getProfileText(balance);
+          replyMarkup = profileKeyboard;
+        } else if (callback.data === LEADERS_CALLBACK_DATA) {
+          await getOrCreateUserBalance(
+            env.DB,
+            callback.from.id,
+            callback.from.username,
+          );
+          const users = await getTopUsers(env.DB);
+          text = getLeadersText(users);
+          replyMarkup = leaderboardKeyboard;
+        } else {
+          const balance = await getOrCreateUserBalance(
+            env.DB,
+            callback.from.id,
+            callback.from.username,
+          );
+          text = getProfileText(balance);
+          replyMarkup = profileKeyboard;
+        }
+
         answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
         return jsonResponse({
           method: "editMessageText",
           chat_id: callback.message.chat.id,
           message_id: callback.message.message_id,
-          text: getProfileText(balance),
-          reply_markup: profileKeyboard,
+          text,
+          reply_markup: replyMarkup,
         });
       } catch {
         return new Response(null, { status: 503 });
