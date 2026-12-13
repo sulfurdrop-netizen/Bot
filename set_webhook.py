@@ -20,7 +20,7 @@ def load_dotenv() -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        value = value.strip().strip("\"'")
+        value = value.strip().strip(chr(34) + chr(39))
         os.environ.setdefault(key.strip(), value)
 
 
@@ -46,7 +46,7 @@ def main() -> None:
             {
                 "url": webhook_url,
                 "secret_token": secret,
-                "allowed_updates": ["message"],
+                "allowed_updates": ["message", "callback_query"],
                 "max_connections": 1,
             }
         ).encode("utf-8"),
@@ -61,6 +61,7 @@ def main() -> None:
 
     if not result.get("ok"):
         raise SystemExit(f"Telegram не принял webhook: {result.get('description', 'ошибка')}.")
+
     print("Webhook зарегистрирован.")
 
 
