@@ -1,4 +1,4 @@
-"""Register the Vercel webhook using values from the local .env file."""
+"""Register the Telegram webhook from local .env settings."""
 
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ def main() -> None:
                 "url": webhook_url,
                 "secret_token": secret,
                 "allowed_updates": ["message"],
+                "max_connections": 1,
             }
         ).encode("utf-8"),
         headers={"Content-Type": "application/json"},
