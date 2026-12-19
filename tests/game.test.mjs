@@ -82,18 +82,25 @@ test("webhook rejects missing secret and opens profile", async () => {
   assert.match((await response.json()).text, /Профиль/);
 });
 
-test("click callbacks are acknowledged before database work", async () => {
+
+test("click cooldown is enforced at 500 ms", async () => {
   const db = database();
-  let acknowledged = false;
-  const batch = db.batch.bind(db);
-  db.batch = async (...args) => {
-    assert.equal(acknowledged, true);
-    return batch(...args);
-  };
+  let r = await updateGame(db, 1, {}, { type: "click" }, "a", 100, 100000);
+  assert.equal(r.state.balance, 1);
+  r = await updateGame(db, 1, {}, { type: "click" }, "b", 100, 100499);
+  assert.equal(r.state.balance, 1);
+  r = await updateGame(db, 1, {}, { type: "click" }, "c", 100, 100500);
+  assert.equal(r.state.balance, 2);
+});
+
+test("click shows cooldown then restores the keyboard", async () => {
+  const db = database();
+  const calls = [];
+  const tasks = [];
   const previousFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
-    acknowledged = true;
-    return new Response("ok");
+  globalThis.fetch = async (url, options) => {
+    calls.push({ method: String(url).split("/").at(-1), body: JSON.parse(options.body) });
+    return Response.json({ ok: true });
   };
   try {
     const callback = {
@@ -106,11 +113,14 @@ test("click callbacks are acknowledged before database work", async () => {
     });
     const response = await worker.fetch(request, {
       DB: db, TELEGRAM_WEBHOOK_SECRET: "secret", TELEGRAM_BOT_TOKEN: "test",
-    }, { waitUntil() {} });
+    }, { waitUntil(task) { tasks.push(task); } });
     assert.equal(response.status, 200);
-    assert.match((await response.json()).text, /Баланс: 1/);
+    assert.ok(calls.some((call) => call.method === "editMessageText" &&
+      call.body.reply_markup.inline_keyboard[0][0].callback_data === "cooldown"));
+    await Promise.all(tasks);
+    assert.ok(calls.some((call) => call.method === "editMessageReplyMarkup" &&
+      call.body.reply_markup.inline_keyboard[0][0].callback_data === "click"));
   } finally {
     globalThis.fetch = previousFetch;
   }
 });
-
