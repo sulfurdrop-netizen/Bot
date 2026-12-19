@@ -114,31 +114,30 @@ async function telegramCall(token, method, payload) {
     body: JSON.stringify(payload),
   });
   const result = await response.json();
-  if (!response.ok || !result.ok) throw new Error("Telegram " + method + " failed: " + response.status);
+  if (!response.ok || !result.ok) {
+    const error = new Error("Telegram " + method + " failed: " + response.status);
+    error.retryAfter = result.parameters?.retry_after;
+    throw error;
+  }
 }
 
-async function restoreClickButton(env, callback, deadline) {
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-  await wait(deadline - Date.now() - 250);
-  if (deadline - Date.now() > 100) {
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+
+async function restoreClickButton(env, callback) {
+  // Start the visible timer only after Telegram accepts the first edit.
+  await wait(500);
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
         chat_id: callback.message.chat.id, message_id: callback.message.message_id,
-        reply_markup: { inline_keyboard: [[button("⏳ 0,2 с", "cooldown")]] },
+        reply_markup: profileKeyboard,
       });
+      return;
     } catch (error) {
-      console.error("Could not update cooldown timer", error.message);
+      if (!Number.isFinite(error.retryAfter) || error.retryAfter > 5 || attempt === 2) throw error;
+      await wait(error.retryAfter * 1000);
     }
   }
-  await wait(deadline - Date.now());
-  const row = await env.DB.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
-    .bind(String(callback.from.id)).first();
-  const next = row ? JSON.parse(row.state_json).nextClickAt || 0 : 0;
-  if (next > Date.now()) await wait(next - Date.now());
-  await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
-    chat_id: callback.message.chat.id, message_id: callback.message.message_id,
-    reply_markup: profileKeyboard,
-  });
 }
 
 function answerCallbackQuery(context, token, callbackQueryId) {
@@ -213,19 +212,20 @@ export default {
       answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
       try {
         const data = callback.data;
-        if (data === "cooldown") return new Response(null, { status: 200 });
+
         let action = null;
         if (data === "click") action = { type: "click" };
         if (data.startsWith("buy:")) action = { type: "buy", key: data.slice(4) };
         if (data.startsWith("confirm:")) action = { type: "prestige", level: Number(data.slice(8)) };
         const { state, notice } = await updateGame(env.DB, callback.from.id, callback.from, action, callback.id);
-        if (data === "click" && state.nextClickAt > Date.now()) {
+        if (data === "cooldown" && state.nextClickAt > Date.now()) return new Response(null, { status: 200 });
+        if (data === "click" && state.nextClickAt > 0) {
           await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
             chat_id: callback.message.chat.id, message_id: callback.message.message_id,
             text: profile(state),
-            reply_markup: { inline_keyboard: [[button("⏳ 0,5 с", "cooldown")]] },
+            reply_markup: { inline_keyboard: [[button("⏳ Ожидание 0,5 с", "cooldown")]] },
           });
-          context.waitUntil(restoreClickButton(env, callback, state.nextClickAt)
+          context.waitUntil(restoreClickButton(env, callback)
             .catch((error) => console.error("Could not restore click button", error.message)));
           return new Response(null, { status: 200 });
         }
