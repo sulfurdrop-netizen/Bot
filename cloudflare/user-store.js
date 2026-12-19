@@ -101,9 +101,12 @@ export async function updateGame(db, userId, identity = {}, action = null, actio
   if (!db?.prepare || !Number.isSafeInteger(userId) || userId <= 0) throw new Error("Invalid database or user");
   if (action && (typeof actionId !== "string" || !actionId || actionId.length > 256)) throw new Error("Invalid callback id");
   const id = String(userId);
-  await db.prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT DO NOTHING").bind(id).run();
+  const initial = await db.batch([
+    db.prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT DO NOTHING").bind(id),
+    db.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?").bind(id),
+  ]);
+  let row = initial[1]?.results?.[0];
   for (let attempt = 0; attempt < 16; attempt++) {
-    const row = await db.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?").bind(id).first();
     if (!row) throw new Error("User missing");
     const raw = JSON.parse(row.state_json);
     const state = normalize(raw);
@@ -125,6 +128,7 @@ export async function updateGame(db, userId, identity = {}, action = null, actio
       "UPDATE bot_users SET state_json = ?, updated_at = unixepoch() WHERE telegram_user_id = ? AND state_json = ?",
     ).bind(next, id, row.state_json).run();
     if (result.meta?.changes === 1) return { state, notice };
+    row = await db.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?").bind(id).first();
   }
   throw new Error("Concurrent update; retry callback");
 }
