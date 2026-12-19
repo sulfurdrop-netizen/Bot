@@ -105,6 +105,31 @@ function leaders(users) {
     return (i+1) + ". " + name + " — " + u.score + " 🪙 | 🔄 " + u.prestige;
   }).join("\n");
 }
+
+async function telegramCall(token, method, payload) {
+  if (!token) throw new Error("Missing Telegram bot token");
+  const response = await fetch("https://api.telegram.org/bot" + token + "/" + method, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error("Telegram " + method + " failed: " + response.status);
+}
+
+async function restoreClickButton(env, callback, deadline) {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  await wait(deadline - Date.now());
+  const row = await env.DB.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
+    .bind(String(callback.from.id)).first();
+  const next = row ? JSON.parse(row.state_json).nextClickAt || 0 : 0;
+  if (next > Date.now()) await wait(next - Date.now());
+  await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+    chat_id: callback.message.chat.id, message_id: callback.message.message_id,
+    reply_markup: profileKeyboard,
+  });
+}
+
 function answerCallbackQuery(context, token, callbackQueryId) {
   if (!token || typeof context?.waitUntil !== "function") return;
 
@@ -122,7 +147,7 @@ function answerCallbackQuery(context, token, callbackQueryId) {
 function isPrivateAction(callback) {
   const message = callback?.message;
   return (
-    /^(click|leaders|profile|shop|prestige|buy:[a-z]+|confirm:[0-9]+|cancel)$/.test(callback?.data || "") &&
+    /^(click|cooldown|leaders|profile|shop|prestige|buy:[a-z]+|confirm:[0-9]+|cancel)$/.test(callback?.data || "") &&
     typeof callback.id === "string" &&
     callback.id.length > 0 &&
     Number.isSafeInteger(callback.from?.id) &&
@@ -177,11 +202,22 @@ export default {
       answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
       try {
         const data = callback.data;
+        if (data === "cooldown") return new Response(null, { status: 200 });
         let action = null;
         if (data === "click") action = { type: "click" };
         if (data.startsWith("buy:")) action = { type: "buy", key: data.slice(4) };
         if (data.startsWith("confirm:")) action = { type: "prestige", level: Number(data.slice(8)) };
         const { state, notice } = await updateGame(env.DB, callback.from.id, callback.from, action, callback.id);
+        if (data === "click" && state.nextClickAt > Date.now()) {
+          await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
+            chat_id: callback.message.chat.id, message_id: callback.message.message_id,
+            text: profile(state),
+            reply_markup: { inline_keyboard: [[button("⏳ 0,5 с", "cooldown")]] },
+          });
+          context.waitUntil(restoreClickButton(env, callback, state.nextClickAt)
+            .catch((error) => console.error("Could not restore click button", error.message)));
+          return new Response(null, { status: 200 });
+        }
         let view = { text: profile(state), reply_markup: profileKeyboard };
         if (data === "shop" || data.startsWith("buy:")) view = shop(state);
         if (data === "prestige") view = prestigeView(state);
