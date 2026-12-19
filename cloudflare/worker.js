@@ -174,6 +174,7 @@ export default {
     }
     const callback = update.callback_query;
     if (isPrivateAction(callback)) {
+      answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
       try {
         const data = callback.data;
         let action = null;
@@ -186,7 +187,6 @@ export default {
         if (data === "prestige") view = prestigeView(state);
         if (data === "leaders") view = { text: leaders(await getTopUsers(env.DB)), reply_markup: backKeyboard };
         if (notice) view.text = notice + "\n\n" + view.text;
-        answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
         return jsonResponse({ method: "editMessageText", chat_id: callback.message.chat.id,
           message_id: callback.message.message_id, ...view });
       } catch {
