@@ -1,209 +1,144 @@
-const MAX_USER_STATE_LENGTH = 16 * 1024;
-const TELEGRAM_USERNAME_PATTERN = /^[A-Za-z0-9_]{5,32}$/;
+const LIMIT = 9_000_000_000_000;
+const ITEMS = {
+  charm: { name: "🪙 Талисман", price: 100, description: "+1 за клик", power: 1 },
+  glove: { name: "👆 Перчатка", price: 500, description: "+3 за клик", power: 3 },
+  piggy: { name: "💰 Копилка", price: 1500, description: "+10% к доходу" },
+  boost: { name: "⚡ Усилитель", price: 3000, description: "×2 дохода на 15 минут", duration: 900 },
+  auto: { name: "🤖 Автокликер", price: 10000, description: "1 клик/с на 30 минут", duration: 1800 },
+  artifact: { name: "💎 Артефакт", price: 50000, description: "+25 за клик", power: 25 },
+};
 
-function getUserId(value) {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new TypeError("Telegram user id must be a positive safe integer.");
+export { ITEMS };
+
+function integer(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? Math.min(value, LIMIT) : 0;
+}
+
+function normalize(raw) {
+  const balance = integer(raw.balance);
+  return {
+    ...raw,
+    balance,
+    lifetime: Math.max(balance, integer(raw.lifetime ?? balance)),
+    cycle: integer(raw.cycle ?? balance),
+    prestige: Math.min(integer(raw.prestige), 1000),
+    items: Array.isArray(raw.items) ? raw.items.filter((key) => Object.hasOwn(ITEMS, key) && !ITEMS[key].duration) : [],
+    boostUntil: integer(raw.boostUntil),
+    autoUntil: integer(raw.autoUntil),
+    settledAt: integer(raw.settledAt),
+    fraction: integer(raw.fraction) % 1000,
+    recentActions: Array.isArray(raw.recentActions) ? raw.recentActions.filter((id) => typeof id === "string").slice(-128) : [],
+  };
+}
+
+export function prestigeGoal(level) {
+  const first = [100000, 250000, 500000, 1000000];
+  return first[level] ?? Math.min(LIMIT, 1000000 * (level - 2) ** 2);
+}
+
+function clickUnits(state, time) {
+  const base = 1 + state.items.reduce((sum, key) => sum + (ITEMS[key].power || 0), 0);
+  const piggy = state.items.includes("piggy") ? 110 : 100;
+  return base * piggy * (10 + state.prestige) * (time < state.boostUntil ? 2 : 1);
+}
+
+function earn(state, units) {
+  const total = units + state.fraction;
+  const amount = Math.floor(total / 1000);
+  state.fraction = total % 1000;
+  const gain = Math.min(amount, LIMIT - state.balance, LIMIT - state.lifetime, LIMIT - state.cycle);
+  state.balance += gain;
+  state.lifetime += gain;
+  state.cycle += gain;
+}
+
+function settle(state, now) {
+  const start = state.settledAt || now;
+  const end = Math.min(now, state.autoUntil);
+  if (end > start) {
+    const split = Math.max(start, Math.min(end, state.boostUntil));
+    earn(state, (split - start) * clickUnits(state, start) + (end - split) * clickUnits(state, split));
   }
-  return String(value);
+  state.settledAt = now;
 }
 
-function normalizeUsername(value) {
-  return typeof value === "string" && TELEGRAM_USERNAME_PATTERN.test(value)
-    ? value
-    : null;
-}
-
-function normalizeDisplayName(value) {
-  if (typeof value !== "string") return null;
-  const name = value
-    .replace(/[\u0000-\u001F\u007F]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 64)
-    .trim();
-  return name || null;
-}
-
-function getIdentityFields(username, firstName) {
-  const fields = [];
-  const normalizedUsername = normalizeUsername(username);
-  const normalizedFirstName = normalizeDisplayName(firstName);
-
-  if (normalizedUsername) fields.push({ path: "$.username", value: normalizedUsername });
-  if (normalizedFirstName) fields.push({ path: "$.first_name", value: normalizedFirstName });
-  return fields;
-}
-
-function requireDatabase(database) {
-  if (!database || typeof database.prepare !== "function" || typeof database.batch !== "function") {
-    throw new Error("D1 binding DB is not configured.");
+function applyAction(state, action, now) {
+  if (!action) return "";
+  if (action.type === "click") {
+    earn(state, clickUnits(state, now));
+    return "";
   }
-  return database;
-}
-
-function readBalance(stateJson) {
-  const state = JSON.parse(stateJson);
-  const balance = state?.balance;
-  return Number.isSafeInteger(balance) && balance >= 0 ? balance : 0;
-}
-
-export async function ensureUser(database, telegramUserId) {
-  const db = requireDatabase(database);
-  const userId = getUserId(telegramUserId);
-  await db
-    .prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT (telegram_user_id) DO NOTHING")
-    .bind(userId)
-    .run();
-}
-
-export async function getOrCreateUserBalance(
-  database,
-  telegramUserId,
-  telegramUsername = null,
-  telegramFirstName = null,
-) {
-  const db = requireDatabase(database);
-  const userId = getUserId(telegramUserId);
-  const identity = getIdentityFields(telegramUsername, telegramFirstName);
-  const statements = [
-    db
-      .prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT (telegram_user_id) DO NOTHING")
-      .bind(userId),
-  ];
-
-  if (identity.length > 0) {
-    const assignments = identity.map((field) => `'${field.path}', ?`).join(", ");
-    const changed = identity
-      .map((field) => `COALESCE(json_extract(state_json, '${field.path}'), '') <> ?`)
-      .join(" OR ");
-    const values = identity.map((field) => field.value);
-    statements.push(
-      db
-        .prepare(
-          `UPDATE bot_users
-           SET state_json = json_set(state_json, ${assignments}),
-               updated_at = unixepoch()
-           WHERE telegram_user_id = ?
-             AND (${changed})`,
-        )
-        .bind(...values, userId, ...values),
-    );
+  if (action.type === "buy") {
+    if (!Object.hasOwn(ITEMS, action.key)) return "Предмет не найден.";
+    const item = ITEMS[action.key];
+    if ((!item.duration && state.items.includes(action.key)) ||
+        (action.key === "boost" && state.boostUntil > now) ||
+        (action.key === "auto" && state.autoUntil > now)) return "Предмет уже активен.";
+    if (state.balance < item.price) return "Недостаточно монет.";
+    state.balance -= item.price;
+    if (action.key === "boost") state.boostUntil = now + item.duration;
+    else if (action.key === "auto") state.autoUntil = now + item.duration;
+    else state.items.push(action.key);
+    return "Покупка выполнена.";
   }
-
-  statements.push(
-    db
-      .prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
-      .bind(userId),
-  );
-
-  const results = await db.batch(statements);
-  const row = results[results.length - 1]?.results?.[0];
-  if (!row) throw new Error("Could not load the user's profile.");
-  return readBalance(row.state_json);
-}
-
-export async function incrementUserBalance(
-  database,
-  telegramUserId,
-  callbackQueryId,
-  telegramUsername = null,
-  telegramFirstName = null,
-) {
-  const db = requireDatabase(database);
-  const userId = getUserId(telegramUserId);
-  const identity = getIdentityFields(telegramUsername, telegramFirstName);
-  if (typeof callbackQueryId !== "string" || callbackQueryId.length === 0 || callbackQueryId.length > 256) {
-    throw new TypeError("Telegram callback query id is invalid.");
+  if (action.type === "prestige") {
+    if (action.level !== state.prestige || state.prestige >= 1000) return "Уровень уже изменился.";
+    if (state.cycle < prestigeGoal(state.prestige)) return "Недостаточно заработано за цикл.";
+    state.prestige += 1;
+    state.balance = 0;
+    state.cycle = 0;
+    state.fraction = 0;
+    state.items = [];
+    state.boostUntil = 0;
+    state.autoUntil = 0;
+    return "Престиж получен!";
   }
-
-  const identitySet = identity.map((field) => `, '${field.path}', ?`).join("");
-  const identityValues = identity.map((field) => field.value);
-  const updateStatement = db
-    .prepare(
-      `UPDATE bot_users
-       SET state_json = json_set(
-             state_json,
-             '$.balance',
-             CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) + 1,
-             '$.last_click_id',
-             ?${identitySet}
-           ),
-           updated_at = unixepoch()
-       WHERE telegram_user_id = ?
-         AND COALESCE(json_extract(state_json, '$.last_click_id'), '') <> ?`,
-    )
-    .bind(callbackQueryId, ...identityValues, userId, callbackQueryId);
-
-  const results = await db.batch([
-    db
-      .prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT (telegram_user_id) DO NOTHING")
-      .bind(userId),
-    updateStatement,
-    db
-      .prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
-      .bind(userId),
-  ]);
-  const row = results[2]?.results?.[0];
-  if (!row) throw new Error("Could not load the user's profile.");
-  return readBalance(row.state_json);
+  throw new Error("Unknown game action");
 }
 
-export async function getTopUsers(database) {
-  const db = requireDatabase(database);
-  const result = await db
-    .prepare(
-      `SELECT
-         telegram_user_id,
-         CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) AS balance,
-         json_extract(state_json, '$.username') AS username,
-         json_extract(state_json, '$.first_name') AS first_name
-       FROM bot_users
-       WHERE CAST(COALESCE(json_extract(state_json, '$.balance'), 0) AS INTEGER) > 0
-       ORDER BY balance DESC, telegram_user_id ASC
-       LIMIT 10`,
-    )
-    .all();
-
-  return (result?.results || []).map((row) => ({
-    telegramUserId: String(row.telegram_user_id),
-    balance: Number(row.balance),
-    username: normalizeUsername(row.username),
-    firstName: normalizeDisplayName(row.first_name),
-  }));
-}
-
-export async function getUserState(database, telegramUserId) {
-  const db = requireDatabase(database);
-  const userId = getUserId(telegramUserId);
-  const row = await db
-    .prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
-    .bind(userId)
-    .first();
-
-  return row ? JSON.parse(row.state_json) : null;
-}
-
-export async function saveUserState(database, telegramUserId, state) {
-  const db = requireDatabase(database);
-  const userId = getUserId(telegramUserId);
-  if (!state || typeof state !== "object" || Array.isArray(state)) {
-    throw new TypeError("User state must be a JSON object.");
+// Compare-and-swap prevents concurrent callbacks from overwriting each other.
+export async function updateGame(db, userId, identity = {}, action = null, actionId = null, now = Math.floor(Date.now() / 1000)) {
+  if (!db?.prepare || !Number.isSafeInteger(userId) || userId <= 0) throw new Error("Invalid database or user");
+  if (action && (typeof actionId !== "string" || !actionId || actionId.length > 256)) throw new Error("Invalid callback id");
+  const id = String(userId);
+  await db.prepare("INSERT INTO bot_users (telegram_user_id) VALUES (?) ON CONFLICT DO NOTHING").bind(id).run();
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const row = await db.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?").bind(id).first();
+    if (!row) throw new Error("User missing");
+    const raw = JSON.parse(row.state_json);
+    const state = normalize(raw);
+    const clock = Math.max(now, state.settledAt);
+    settle(state, clock);
+    let notice = "";
+    if (action && !state.recentActions.includes(actionId) && raw.last_click_id !== actionId) {
+      notice = applyAction(state, action, clock);
+      state.recentActions.push(actionId);
+      state.recentActions = state.recentActions.slice(-128);
+    }
+    if (typeof identity.username === "string" && /^[A-Za-z0-9_]{5,32}$/.test(identity.username)) state.username = identity.username;
+    if (typeof identity.first_name === "string") {
+      state.first_name = identity.first_name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 64);
+    }
+    const next = JSON.stringify(state);
+    if (next === row.state_json) return { state, notice };
+    const result = await db.prepare(
+      "UPDATE bot_users SET state_json = ?, updated_at = unixepoch() WHERE telegram_user_id = ? AND state_json = ?",
+    ).bind(next, id, row.state_json).run();
+    if (result.meta?.changes === 1) return { state, notice };
   }
+  throw new Error("Concurrent update; retry callback");
+}
 
-  const stateJson = JSON.stringify(state);
-  if (stateJson.length > MAX_USER_STATE_LENGTH) {
-    throw new RangeError("User state exceeds the 16 KiB limit.");
-  }
-
-  await db
-    .prepare(
-      `INSERT INTO bot_users (telegram_user_id, state_json, created_at, updated_at)
-       VALUES (?, ?, unixepoch(), unixepoch())
-       ON CONFLICT (telegram_user_id) DO UPDATE
-       SET state_json = excluded.state_json, updated_at = excluded.updated_at
-       WHERE bot_users.state_json <> excluded.state_json`,
-    )
-    .bind(userId, stateJson)
-    .run();
+export async function getTopUsers(db) {
+  const result = await db.prepare(
+    `SELECT telegram_user_id,
+       CAST(COALESCE(json_extract(state_json, '$.lifetime'), json_extract(state_json, '$.balance'), 0) AS INTEGER) AS score,
+       CAST(COALESCE(json_extract(state_json, '$.prestige'), 0) AS INTEGER) AS prestige,
+       json_extract(state_json, '$.username') AS username,
+       json_extract(state_json, '$.first_name') AS first_name
+     FROM bot_users
+     WHERE CAST(COALESCE(json_extract(state_json, '$.lifetime'), json_extract(state_json, '$.balance'), 0) AS INTEGER) > 0
+     ORDER BY score DESC, telegram_user_id ASC LIMIT 10`,
+  ).all();
+  return result.results || [];
 }
