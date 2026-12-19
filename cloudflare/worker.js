@@ -124,8 +124,8 @@ async function telegramCall(token, method, payload) {
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
 async function restoreClickButton(env, callback) {
-  // Start the visible timer only after Telegram accepts the first edit.
-  await wait(500);
+  // Allow the webhook edit to reach Telegram before restoring the keyboard.
+  await wait(750);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
@@ -219,15 +219,15 @@ export default {
         if (data.startsWith("confirm:")) action = { type: "prestige", level: Number(data.slice(8)) };
         const { state, notice } = await updateGame(env.DB, callback.from.id, callback.from, action, callback.id);
         if (data === "cooldown" && state.nextClickAt > Date.now()) return new Response(null, { status: 200 });
-        if (data === "click" && state.nextClickAt > 0) {
-          await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageText", {
-            chat_id: callback.message.chat.id, message_id: callback.message.message_id,
-            text: profile(state),
-            reply_markup: { inline_keyboard: [[button("⏳ Ожидание 0,5 с", "cooldown")]] },
-          });
+        if (data === "click" && state.nextClickAt > 0 &&
+            env.TELEGRAM_BOT_TOKEN && typeof context?.waitUntil === "function") {
           context.waitUntil(restoreClickButton(env, callback)
             .catch((error) => console.error("Could not restore click button", error.message)));
-          return new Response(null, { status: 200 });
+          return jsonResponse({
+            method: "editMessageText", chat_id: callback.message.chat.id,
+            message_id: callback.message.message_id, text: profile(state),
+            reply_markup: { inline_keyboard: [[button("⏳ Ожидание 0,5 с", "cooldown")]] },
+          });
         }
         let view = { text: profile(state), reply_markup: profileKeyboard };
         if (data === "shop" || data.startsWith("buy:")) view = shop(state);
