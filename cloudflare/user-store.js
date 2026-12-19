@@ -27,6 +27,7 @@ function normalize(raw) {
     autoUntil: integer(raw.autoUntil),
     settledAt: integer(raw.settledAt),
     fraction: integer(raw.fraction) % 1000,
+    nextClickAt: integer(raw.nextClickAt),
     recentActions: Array.isArray(raw.recentActions) ? raw.recentActions.filter((id) => typeof id === "string").slice(-128) : [],
   };
 }
@@ -62,9 +63,11 @@ function settle(state, now) {
   state.settledAt = now;
 }
 
-function applyAction(state, action, now) {
+function applyAction(state, action, now, nowMs) {
   if (!action) return "";
   if (action.type === "click") {
+    if (nowMs < state.nextClickAt) return "Подожди немного.";
+    state.nextClickAt = nowMs + 500;
     earn(state, clickUnits(state, now));
     return "";
   }
@@ -88,6 +91,7 @@ function applyAction(state, action, now) {
     state.balance = 0;
     state.cycle = 0;
     state.fraction = 0;
+    state.nextClickAt = 0;
     state.items = [];
     state.boostUntil = 0;
     state.autoUntil = 0;
@@ -97,7 +101,7 @@ function applyAction(state, action, now) {
 }
 
 // Compare-and-swap prevents concurrent callbacks from overwriting each other.
-export async function updateGame(db, userId, identity = {}, action = null, actionId = null, now = Math.floor(Date.now() / 1000)) {
+export async function updateGame(db, userId, identity = {}, action = null, actionId = null, now = Math.floor(Date.now() / 1000), nowMs = undefined) {
   if (!db?.prepare || !Number.isSafeInteger(userId) || userId <= 0) throw new Error("Invalid database or user");
   if (action && (typeof actionId !== "string" || !actionId || actionId.length > 256)) throw new Error("Invalid callback id");
   const id = String(userId);
@@ -114,7 +118,7 @@ export async function updateGame(db, userId, identity = {}, action = null, actio
     settle(state, clock);
     let notice = "";
     if (action && !state.recentActions.includes(actionId) && raw.last_click_id !== actionId) {
-      notice = applyAction(state, action, clock);
+      notice = applyAction(state, action, clock, nowMs ?? Date.now());
       state.recentActions.push(actionId);
       state.recentActions = state.recentActions.slice(-128);
     }
