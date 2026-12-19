@@ -119,6 +119,17 @@ async function telegramCall(token, method, payload) {
 
 async function restoreClickButton(env, callback, deadline) {
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  await wait(deadline - Date.now() - 250);
+  if (deadline - Date.now() > 100) {
+    try {
+      await telegramCall(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+        chat_id: callback.message.chat.id, message_id: callback.message.message_id,
+        reply_markup: { inline_keyboard: [[button("⏳ 0,2 с", "cooldown")]] },
+      });
+    } catch (error) {
+      console.error("Could not update cooldown timer", error.message);
+    }
+  }
   await wait(deadline - Date.now());
   const row = await env.DB.prepare("SELECT state_json FROM bot_users WHERE telegram_user_id = ?")
     .bind(String(callback.from.id)).first();
