@@ -9,10 +9,18 @@ function database() {
   sqlite.exec("CREATE TABLE bot_users (telegram_user_id TEXT PRIMARY KEY, state_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
   return {
     sqlite,
+    async batch(statements) {
+      const results = [];
+      for (const statement of statements) results.push(await statement.execute());
+      return results;
+    },
     prepare(sql) {
       let params = [];
       const statement = {
         bind(...args) { params = args; return statement; },
+        async execute() {
+          return sql.startsWith("SELECT") ? { results: sqlite.prepare(sql).all(...params) } : { meta: sqlite.prepare(sql).run(...params) };
+        },
         async run() { return { meta: sqlite.prepare(sql).run(...params) }; },
         async first() { return sqlite.prepare(sql).get(...params) ?? null; },
         async all() { return { results: sqlite.prepare(sql).all(...params) }; },
@@ -73,3 +81,36 @@ test("webhook rejects missing secret and opens profile", async () => {
   assert.equal(response.status, 200);
   assert.match((await response.json()).text, /Профиль/);
 });
+
+test("click callbacks are acknowledged before database work", async () => {
+  const db = database();
+  let acknowledged = false;
+  const batch = db.batch.bind(db);
+  db.batch = async (...args) => {
+    assert.equal(acknowledged, true);
+    return batch(...args);
+  };
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    acknowledged = true;
+    return new Response("ok");
+  };
+  try {
+    const callback = {
+      id: "click-query-1", data: "click", from: { id: 1 },
+      message: { message_id: 2, chat: { id: 1, type: "private" }, from: { is_bot: true } },
+    };
+    const request = new Request("https://example.test/webhook", {
+      method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "secret" },
+      body: JSON.stringify({ callback_query: callback }),
+    });
+    const response = await worker.fetch(request, {
+      DB: db, TELEGRAM_WEBHOOK_SECRET: "secret", TELEGRAM_BOT_TOKEN: "test",
+    }, { waitUntil() {} });
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).text, /Баланс: 1/);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
