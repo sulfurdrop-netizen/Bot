@@ -115,8 +115,9 @@ test("click shows cooldown then restores the keyboard", async () => {
       DB: db, TELEGRAM_WEBHOOK_SECRET: "secret", TELEGRAM_BOT_TOKEN: "test",
     }, { waitUntil(task) { tasks.push(task); } });
     assert.equal(response.status, 200);
-    assert.ok(calls.some((call) => call.method === "editMessageText" &&
-      call.body.reply_markup.inline_keyboard[0][0].callback_data === "cooldown"));
+    const edit = await response.json();
+    assert.equal(edit.method, "editMessageText");
+    assert.equal(edit.reply_markup.inline_keyboard[0][0].callback_data, "cooldown");
     await Promise.all(tasks);
     assert.ok(calls.some((call) => call.method === "editMessageReplyMarkup" &&
       call.body.reply_markup.inline_keyboard[0][0].callback_data === "click"));
