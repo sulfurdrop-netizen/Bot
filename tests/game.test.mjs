@@ -9,10 +9,18 @@ function database() {
   sqlite.exec("CREATE TABLE bot_users (telegram_user_id TEXT PRIMARY KEY, state_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0)");
   return {
     sqlite,
+    async batch(statements) {
+      const results = [];
+      for (const statement of statements) results.push(await statement.execute());
+      return results;
+    },
     prepare(sql) {
       let params = [];
       const statement = {
         bind(...args) { params = args; return statement; },
+        async execute() {
+          return sql.startsWith("SELECT") ? { results: sqlite.prepare(sql).all(...params) } : { meta: sqlite.prepare(sql).run(...params) };
+        },
         async run() { return { meta: sqlite.prepare(sql).run(...params) }; },
         async first() { return sqlite.prepare(sql).get(...params) ?? null; },
         async all() { return { results: sqlite.prepare(sql).all(...params) }; },
@@ -72,4 +80,47 @@ test("webhook rejects missing secret and opens profile", async () => {
   const response = await worker.fetch(request("secret"), env, {});
   assert.equal(response.status, 200);
   assert.match((await response.json()).text, /Профиль/);
+});
+
+
+test("click cooldown is enforced at 500 ms", async () => {
+  const db = database();
+  let r = await updateGame(db, 1, {}, { type: "click" }, "a", 100, 100000);
+  assert.equal(r.state.balance, 1);
+  r = await updateGame(db, 1, {}, { type: "click" }, "b", 100, 100499);
+  assert.equal(r.state.balance, 1);
+  r = await updateGame(db, 1, {}, { type: "click" }, "c", 100, 100500);
+  assert.equal(r.state.balance, 2);
+});
+
+test("click shows cooldown then restores the keyboard", async () => {
+  const db = database();
+  const calls = [];
+  const tasks = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ method: String(url).split("/").at(-1), body: JSON.parse(options.body) });
+    return Response.json({ ok: true });
+  };
+  try {
+    const callback = {
+      id: "click-query-1", data: "click", from: { id: 1 },
+      message: { message_id: 2, chat: { id: 1, type: "private" }, from: { is_bot: true } },
+    };
+    const request = new Request("https://example.test/webhook", {
+      method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "secret" },
+      body: JSON.stringify({ callback_query: callback }),
+    });
+    const response = await worker.fetch(request, {
+      DB: db, TELEGRAM_WEBHOOK_SECRET: "secret", TELEGRAM_BOT_TOKEN: "test",
+    }, { waitUntil(task) { tasks.push(task); } });
+    assert.equal(response.status, 200);
+    assert.ok(calls.some((call) => call.method === "editMessageText" &&
+      call.body.reply_markup.inline_keyboard[0][0].callback_data === "cooldown"));
+    await Promise.all(tasks);
+    assert.ok(calls.some((call) => call.method === "editMessageReplyMarkup" &&
+      call.body.reply_markup.inline_keyboard[0][0].callback_data === "click"));
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });
