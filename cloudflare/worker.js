@@ -1,27 +1,5 @@
-import {
-  getOrCreateUserBalance,
-  getTopUsers,
-  incrementUserBalance,
-} from "./user-store.js";
-
+import { ITEMS, prestigeGoal, updateGame, getTopUsers } from "./user-store.js";
 const MAX_BODY_BYTES = 64 * 1024;
-const CLICK_CALLBACK_DATA = "click";
-const LEADERS_CALLBACK_DATA = "leaders";
-const PROFILE_CALLBACK_DATA = "profile";
-const replies = {
-  "/start": "Привет!",
-  "/добыть": "Пока не доступно",
-};
-const profileKeyboard = {
-  inline_keyboard: [
-    [{ text: "Клик", callback_data: CLICK_CALLBACK_DATA }],
-    [{ text: "Лидеры", callback_data: LEADERS_CALLBACK_DATA }],
-  ],
-};
-const leaderboardKeyboard = {
-  inline_keyboard: [[{ text: "Профиль", callback_data: PROFILE_CALLBACK_DATA }]],
-};
-
 function secretsMatch(received, expected) {
   if (!received || received.length !== expected.length) return false;
   let difference = 0;
@@ -72,45 +50,61 @@ function getCommand(message) {
   return message.text.trim().split(/\s+/, 1)[0].split("@", 1)[0].toLowerCase();
 }
 
-function getDirectReply(message) {
-  if (!message?.chat?.id) return null;
-  const text = replies[getCommand(message)];
-  if (!text) return null;
-  return { method: "sendMessage", chat_id: message.chat.id, text };
+
+function button(text, data) {
+  return { text, callback_data: data };
 }
+const profileKeyboard = { inline_keyboard: [
+  [button("🪙 Клик", "click")],
+  [button("🛒 Магазин", "shop"), button("🔄 Престиж", "prestige")],
+  [button("🏆 Лидеры", "leaders")],
+] };
+const backKeyboard = { inline_keyboard: [[button("👤 Профиль", "profile")]] };
 
-function getCoinUnit(balance) {
-  const lastTwo = balance % 100;
-  const lastDigit = balance % 10;
-  if (lastTwo >= 11 && lastTwo <= 14) return "монет";
-  if (lastDigit === 1) return "монета";
-  if (lastDigit >= 2 && lastDigit <= 4) return "монеты";
-  return "монет";
+function profile(state) {
+  return "👤 Профиль\n\n🪙 Баланс: " + state.balance +
+    "\n🔄 Престиж: " + state.prestige +
+    "\n📈 Бонус: +" + state.prestige * 10 + "%" +
+    "\n🏅 За всё время: " + state.lifetime +
+    "\n🎒 Предметы: " + (state.items.map((key) => ITEMS[key].name).join(", ") || "нет") +
+    (state.boostUntil > Math.floor(Date.now()/1000) ? "\n⚡ Усилитель активен" : "") +
+    (state.autoUntil > Math.floor(Date.now()/1000) ? "\n🤖 Автокликер активен" : "");
 }
-
-function getProfileText(balance) {
-  return `👤 Профиль
-
-🪙 Баланс: ${balance} ${getCoinUnit(balance)}`;
+function shop(state) {
+  const keys = Object.keys(ITEMS);
+  return {
+    text: "🛒 Магазин\n\n" + keys.map((key) => {
+      const item = ITEMS[key];
+      const owned = state.items.includes(key);
+      return item.name + " — " + item.price + " 🪙\n" + item.description + (owned ? " · куплен" : "");
+    }).join("\n\n") + "\n\nБаланс: " + state.balance,
+    reply_markup: { inline_keyboard: [
+      ...keys.map((key) => [button(ITEMS[key].name + " · " + ITEMS[key].price, "buy:" + key)]),
+      [button("👤 Профиль", "profile")],
+    ] },
+  };
 }
-
-function getLeadersText(users) {
-  if (users.length === 0) {
-    return "🏆 Топ игроков\n\nПока никто не заработал монеты.";
-  }
-
-  const rows = users.map((user, index) => {
-    const name = user.username
-      ? `@${user.username}`
-      : user.firstName || "Ник не указан";
-    return `${index + 1}. ${name} — ${user.balance} ${getCoinUnit(user.balance)}`;
-  });
-
-  return `🏆 Топ 10 игроков по балансу
-
-${rows.join("\n")}`;
+function prestigeView(state) {
+  if (state.prestige >= 1000) return { text: "Достигнут максимальный престиж.", reply_markup: backKeyboard };
+  const goal = prestigeGoal(state.prestige);
+  const ready = state.cycle >= goal;
+  return {
+    text: "🔄 Престиж " + state.prestige + "\n\nЗаработано за цикл: " + state.cycle + " / " + goal +
+      "\nСледующий уровень: " + (state.prestige + 1) + " (+" + (state.prestige + 1) * 10 + "%)\n\n" +
+      "При престиже баланс, предметы и временные эффекты сбросятся. Общий заработок сохранится.",
+    reply_markup: { inline_keyboard: [
+      ...(ready ? [[button("✅ Подтвердить престиж", "confirm:" + state.prestige)]] : []),
+      [button("Отмена", "cancel")],
+    ] },
+  };
 }
-
+function leaders(users) {
+  if (!users.length) return "🏆 Пока никто не заработал монеты.";
+  return "🏆 Топ 10 по заработку за всё время\n\n" + users.map((u, i) => {
+    const name = u.username ? "@" + u.username : (u.first_name || "Игрок");
+    return (i+1) + ". " + name + " — " + u.score + " 🪙 | 🔄 " + u.prestige;
+  }).join("\n");
+}
 function answerCallbackQuery(context, token, callbackQueryId) {
   if (!token || typeof context?.waitUntil !== "function") return;
 
@@ -128,7 +122,7 @@ function answerCallbackQuery(context, token, callbackQueryId) {
 function isPrivateAction(callback) {
   const message = callback?.message;
   return (
-    [CLICK_CALLBACK_DATA, LEADERS_CALLBACK_DATA, PROFILE_CALLBACK_DATA].includes(callback?.data) &&
+    /^(click|leaders|profile|shop|prestige|buy:[a-z]+|confirm:[0-9]+|cancel)$/.test(callback?.data || "") &&
     typeof callback.id === "string" &&
     callback.id.length > 0 &&
     Number.isSafeInteger(callback.from?.id) &&
@@ -166,81 +160,42 @@ export default {
       return new Response(null, { status: 400 });
     }
 
+
     const message = update.message;
-    if (
-      getCommand(message) === "/start" &&
-      message?.chat?.type === "private" &&
-      Number.isSafeInteger(message?.from?.id)
-    ) {
+    if (getCommand(message) === "/start" && message?.chat?.type === "private" &&
+        Number.isSafeInteger(message.from?.id)) {
       try {
-        const balance = await getOrCreateUserBalance(
-          env.DB,
-          message.from.id,
-          message.from.username,
-          message.from.first_name,
-        );
-        return jsonResponse({
-          method: "sendMessage",
-          chat_id: message.chat.id,
-          text: getProfileText(balance),
-          reply_markup: profileKeyboard,
-        });
+        const { state } = await updateGame(env.DB, message.from.id, message.from);
+        return jsonResponse({ method: "sendMessage", chat_id: message.chat.id,
+          text: profile(state), reply_markup: profileKeyboard });
       } catch {
         return new Response(null, { status: 503 });
       }
     }
-
     const callback = update.callback_query;
     if (isPrivateAction(callback)) {
       try {
-        let text;
-        let replyMarkup;
-
-        if (callback.data === CLICK_CALLBACK_DATA) {
-          const balance = await incrementUserBalance(
-            env.DB,
-            callback.from.id,
-            callback.id,
-            callback.from.username,
-            callback.from.first_name,
-          );
-          text = getProfileText(balance);
-          replyMarkup = profileKeyboard;
-        } else if (callback.data === LEADERS_CALLBACK_DATA) {
-          await getOrCreateUserBalance(
-            env.DB,
-            callback.from.id,
-            callback.from.username,
-            callback.from.first_name,
-          );
-          const users = await getTopUsers(env.DB);
-          text = getLeadersText(users);
-          replyMarkup = leaderboardKeyboard;
-        } else {
-          const balance = await getOrCreateUserBalance(
-            env.DB,
-            callback.from.id,
-            callback.from.username,
-            callback.from.first_name,
-          );
-          text = getProfileText(balance);
-          replyMarkup = profileKeyboard;
-        }
-
+        const data = callback.data;
+        let action = null;
+        if (data === "click") action = { type: "click" };
+        if (data.startsWith("buy:")) action = { type: "buy", key: data.slice(4) };
+        if (data.startsWith("confirm:")) action = { type: "prestige", level: Number(data.slice(8)) };
+        const { state, notice } = await updateGame(env.DB, callback.from.id, callback.from, action, callback.id);
+        let view = { text: profile(state), reply_markup: profileKeyboard };
+        if (data === "shop" || data.startsWith("buy:")) view = shop(state);
+        if (data === "prestige") view = prestigeView(state);
+        if (data === "leaders") view = { text: leaders(await getTopUsers(env.DB)), reply_markup: backKeyboard };
+        if (notice) view.text = notice + "\n\n" + view.text;
         answerCallbackQuery(context, env.TELEGRAM_BOT_TOKEN, callback.id);
-        return jsonResponse({
-          method: "editMessageText",
-          chat_id: callback.message.chat.id,
-          message_id: callback.message.message_id,
-          text,
-          reply_markup: replyMarkup,
-        });
+        return jsonResponse({ method: "editMessageText", chat_id: callback.message.chat.id,
+          message_id: callback.message.message_id, ...view });
       } catch {
         return new Response(null, { status: 503 });
       }
     }
-
-    const reply = getDirectReply(message);
+    const reply = message?.chat?.id && getCommand(message) === "/добыть"
+      ? { method: "sendMessage", chat_id: message.chat.id, text: "Открой профиль командой /start." } : null;
     return reply ? jsonResponse(reply) : new Response(null, { status: 200 });
   },
 };
+
